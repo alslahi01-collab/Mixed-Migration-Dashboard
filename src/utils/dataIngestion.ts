@@ -228,27 +228,64 @@ export function normalizeFutureIntention(value: unknown): string {
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (!cleaned || cleaned === 'unknown' || cleaned === 'غير معروف') return '';
-  if (cleaned.includes('ksa') || cleaned.includes('saudi')) return 'KSA (Saudi Arabia)';
-  if (cleaned === 'stay yemen' || cleaned === 'stay in yemen' || cleaned === 'remain in yemen') {
+  if (
+    !cleaned ||
+    cleaned === 'unknown' ||
+    cleaned === 'غير معروف' ||
+    cleaned === 'n/a' ||
+    cleaned === 'na'
+  ) {
+    return '';
+  }
+  if (
+    cleaned.includes('ksa') ||
+    cleaned.includes('saudi') ||
+    cleaned.includes('السعودية')
+  ) {
+    return 'KSA (Saudi Arabia)';
+  }
+  if (
+    cleaned === 'stay yemen' ||
+    cleaned.includes('stay in yemen') ||
+    cleaned.includes('remain in yemen') ||
+    cleaned.includes('البقاء في اليمن')
+  ) {
     return 'Stay in Yemen';
   }
-  if (cleaned === 'voluntary return' || cleaned === 'return home') {
+  if (
+    cleaned.includes('voluntary return') ||
+    cleaned === 'return home' ||
+    cleaned.includes('return to country of origin') ||
+    cleaned.includes('العودة الطوعية')
+  ) {
     return 'Voluntary Return';
   }
-  if (cleaned === 'asylum yemen' || cleaned === 'seek asylum in yemen' || cleaned === 'seek asylum') {
+  if (
+    cleaned === 'asylum yemen' ||
+    cleaned.includes('seek asylum') ||
+    cleaned.includes('اللجوء في اليمن')
+  ) {
     return 'Seek Asylum in Yemen';
   }
-  if (cleaned === 'oman' || cleaned === 'sultanate of oman') {
+  if (
+    cleaned === 'oman' ||
+    cleaned.includes('sultanate of oman') ||
+    cleaned === 'عمان' ||
+    cleaned === 'عُمان' ||
+    cleaned.includes('سلطنة عمان') ||
+    cleaned.includes('سلطنة عُمان')
+  ) {
     return 'Oman';
   }
   if (
     cleaned === 'undecided' ||
     cleaned === 'not decided' ||
-    cleaned === "haven't decided yet" ||
-    cleaned === "i haven't decided yet" ||
-    cleaned === "don't know" ||
-    cleaned === 'dont know'
+    cleaned.includes("haven't decided") ||
+    cleaned.includes('havent decided') ||
+    cleaned.includes("don't know") ||
+    cleaned.includes('dont know') ||
+    cleaned.includes('لم أقرر') ||
+    cleaned.includes('لم اقرر')
   ) {
     return "I haven't decided yet";
   }
@@ -289,6 +326,13 @@ interface LookupMap {
   byLeaf: Record<string, unknown>;
 }
 
+function stripHeaderPunctuation(key: string): string {
+  return key
+    .replace(/[?!.:,()'"؟]+/g, '')
+    .replace(/_+/g, '_')
+    .replace(/^_+|_+$/g, '');
+}
+
 function buildLookupMap(obj: Record<string, unknown>): LookupMap {
   const byPath: Record<string, unknown> = {};
   const byLeaf: Record<string, unknown> = {};
@@ -299,9 +343,23 @@ function buildLookupMap(obj: Record<string, unknown>): LookupMap {
 
     const full = cleanFullPathKey(rawKey);
     const leaf = cleanHeaderSegment(rawKey);
-    byPath[full] = val;
+    if (!(full in byPath) || isMissingValue(byPath[full])) {
+      byPath[full] = val;
+    }
     if (!(leaf in byLeaf) || isMissingValue(byLeaf[leaf])) {
       byLeaf[leaf] = val;
+    }
+
+    const cleanLeaf = stripHeaderPunctuation(leaf);
+    if (cleanLeaf && (!(cleanLeaf in byLeaf) || isMissingValue(byLeaf[cleanLeaf]))) {
+      byLeaf[cleanLeaf] = val;
+    }
+    const cleanFull = full
+      .split('/')
+      .map((part) => stripHeaderPunctuation(part))
+      .join('/');
+    if (cleanFull && (!(cleanFull in byPath) || isMissingValue(byPath[cleanFull]))) {
+      byPath[cleanFull] = val;
     }
   }
   return { byPath, byLeaf };
@@ -322,6 +380,55 @@ function pickByPriority(
     if (c.scope === 'parent' || c.scope === 'either') {
       const val = isPath ? parentMap.byPath[norm] : parentMap.byLeaf[norm];
       if (!isMissingValue(val)) return val;
+    }
+  }
+  return undefined;
+}
+
+function isFuturePlanHeaderKey(rawKey: string): boolean {
+  const k = rawKey.toLowerCase();
+  if (k.endsWith('_other') || k.endsWith('_specify') || k.includes('other_future')) {
+    return false;
+  }
+  return (
+    k.includes('future_plan') ||
+    k.includes('future_intention') ||
+    k.includes('next_place_of_residence') ||
+    (k.includes('future') &&
+      (k.includes('intention') || k.includes('plan') || k.includes('residence'))) ||
+    k.includes('الخطة_المستقبلية') ||
+    k.includes('خطتك_المستقبلية') ||
+    k.includes('النية_المستقبلية') ||
+    k.includes('مكان_الإقامة_التالي') ||
+    k.includes('مكان_الاقامة_التالي')
+  );
+}
+
+function resolveFutureIntentionRaw(childMap: LookupMap, parentMap: LookupMap): unknown {
+  const direct = pickByPriority(childMap, parentMap, [
+    { scope: 'either', key: 'future_intention' },
+    { scope: 'either', key: 'c_future_intention' },
+    { scope: 'either', key: 'future_plan' },
+    { scope: 'either', key: 'c_future_plan' },
+    { scope: 'either', key: 'future_plans' },
+    { scope: 'either', key: 'next_place_of_residence' },
+    {
+      scope: 'either',
+      key: 'what_is_your_future_plan_or_intention_regarding_your_next_place_of_residence',
+    },
+    {
+      scope: 'either',
+      key: 'what_is_your_future_plan_or_intention_regarding_your_next_place_of_residence?',
+    },
+  ]);
+  if (!isMissingValue(direct)) return direct;
+
+  const mapsToSearch = [childMap.byLeaf, childMap.byPath, parentMap.byLeaf, parentMap.byPath];
+  for (const map of mapsToSearch) {
+    for (const [key, val] of Object.entries(map)) {
+      if (!isMissingValue(val) && isFuturePlanHeaderKey(key)) {
+        return val;
+      }
     }
   }
   return undefined;
@@ -546,10 +653,7 @@ function normalizeSingleRow(
   }
 
   const futureIntention = normalizeFutureIntention(
-    pickByPriority(childMap, parentMap, [
-      { scope: 'either', key: 'future_intention' },
-      { scope: 'either', key: 'c_future_intention' },
-    ]),
+    resolveFutureIntentionRaw(childMap, parentMap),
   );
 
   return {
@@ -667,28 +771,55 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer): Record<string, unkn
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
   if (!workbook.SheetNames.length) return [];
 
-  const benSheetName = workbook.SheetNames.find(
-    (name) => name.trim().toLowerCase() === 'beneficiaries',
-  );
+  const benSheetName =
+    workbook.SheetNames.find((name) => name.trim().toLowerCase() === 'beneficiaries') ||
+    workbook.SheetNames.find((name) => name.trim().toLowerCase().includes('beneficiar'));
 
   if (benSheetName && workbook.SheetNames.length > 1) {
-    const parentSheetName =
-      workbook.SheetNames.find((name) => name !== benSheetName) || workbook.SheetNames[0];
-    const parentRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+    const nonBenSheets = workbook.SheetNames.filter((name) => name !== benSheetName);
+    let parentSheetName = nonBenSheets[0];
+    let parentRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
       workbook.Sheets[parentSheetName],
       { defval: '' },
     );
+
+    // If first non-beneficiaries sheet lacks _index/_id, prefer another sheet that holds parent rows
+    if (nonBenSheets.length > 1 && parentRows.length > 0) {
+      const firstMap = buildLookupMap(parentRows[0]);
+      if (isMissingValue(firstMap.byLeaf['_index']) && isMissingValue(firstMap.byLeaf['_id'])) {
+        for (const candidate of nonBenSheets.slice(1)) {
+          const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+            workbook.Sheets[candidate],
+            { defval: '' },
+          );
+          if (rows.length > 0) {
+            const cMap = buildLookupMap(rows[0]);
+            if (!isMissingValue(cMap.byLeaf['_index']) || !isMissingValue(cMap.byLeaf['_id'])) {
+              parentSheetName = candidate;
+              parentRows = rows;
+              break;
+            }
+          }
+        }
+      }
+    }
+
     const childRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
       workbook.Sheets[benSheetName],
       { defval: '' },
     );
 
     const parentByIndex = new Map<string, Record<string, unknown>>();
+    const parentById = new Map<string, Record<string, unknown>>();
     for (const pRow of parentRows) {
       const pMap = buildLookupMap(pRow);
       const idxVal = cleanText(pMap.byLeaf['_index'] ?? pMap.byLeaf['index']);
       if (idxVal) {
         parentByIndex.set(idxVal, pRow);
+      }
+      const idVal = cleanText(pMap.byLeaf['_id'] ?? pMap.byLeaf['id']);
+      if (idVal) {
+        parentById.set(idVal, pRow);
       }
     }
 
@@ -696,13 +827,18 @@ export function parseSpreadsheetBuffer(buffer: ArrayBuffer): Record<string, unkn
     for (const cRow of childRows) {
       const cMap = buildLookupMap(cRow);
       const pIdx = cleanText(cMap.byLeaf['_parent_index'] ?? cMap.byLeaf['parent_index']);
-      const matchedParent = pIdx ? parentByIndex.get(pIdx) || {} : {};
+      const subId = cleanText(cMap.byLeaf['_submission__id'] ?? cMap.byLeaf['_submission_id']);
+      const matchedParent =
+        (pIdx ? parentByIndex.get(pIdx) : undefined) ||
+        (subId ? parentById.get(subId) : undefined) ||
+        {};
       joined.push({
         ...matchedParent,
         beneficiaries: [cRow],
       });
     }
-    return joined;
+    if (joined.length > 0) return joined;
+    return parentRows;
   }
 
   const primarySheet = workbook.Sheets[workbook.SheetNames[0]];
@@ -810,29 +946,34 @@ export async function fetchRemoteDataset(
 
       const res = await callProxy(currentUrl, token, 'GET');
       const contentType = (res.headers.get('X-Upstream-Content-Type') || res.headers.get('Content-Type') || '').toLowerCase();
+      const buf = await res.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const isXlsxMagic = bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+      const isXlsMagic = bytes.length >= 2 && bytes[0] === 0xd0 && bytes[1] === 0xcf;
 
       if (
+        isXlsxMagic ||
+        isXlsMagic ||
         contentType.includes('spreadsheet') ||
         contentType.includes('excel') ||
+        contentType.includes('zip') ||
         contentType.includes('octet-stream') ||
         contentType.includes('text/csv')
       ) {
         onProgress?.({ stage: 'parsing', rowsSoFar: accumulatedRaw.length });
-        const buf = await res.arrayBuffer();
         const sheetRows = parseSpreadsheetBuffer(buf);
         const normalized = flattenAndNormalizeRecords(sheetRows);
         if (!normalized.length) throw new RemoteFetchError('EMPTY');
         return normalized;
       }
 
-      const text = await res.text();
+      const text = new TextDecoder().decode(buf);
       let payload: unknown;
       try {
         payload = JSON.parse(text);
       } catch {
         try {
-          const enc = new TextEncoder().encode(text).buffer;
-          const csvRows = parseSpreadsheetBuffer(enc);
+          const csvRows = parseSpreadsheetBuffer(buf);
           if (csvRows.length > 0) {
             const normalized = flattenAndNormalizeRecords(csvRows);
             if (!normalized.length) throw new RemoteFetchError('EMPTY');
